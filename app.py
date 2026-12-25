@@ -8,6 +8,7 @@ import streamlit as st
 from PIL import Image
 
 from mais import MAISInference
+from mais.artifacts import ensure_artifacts
 from mais.video import process_video
 
 
@@ -20,6 +21,25 @@ st.set_page_config(
 ARTIFACT_DIR = Path(
     os.environ.get("MAIS_ARTIFACT_DIR", "artifacts")
 )
+
+RELEASE_URL = os.environ.get("RELEASE_URL")
+
+if not RELEASE_URL:
+    try:
+        RELEASE_URL = st.secrets.get("RELEASE_URL")
+    except Exception:
+        RELEASE_URL = None
+
+RELEASE_URL = RELEASE_URL or (
+    "https://github.com/rudrakshv9/MAIS/releases/download/"
+    "v1.0.0/MAIS-v1.0.0-artifacts.zip"
+)
+
+
+
+
+
+
 
 
 @st.cache_resource
@@ -53,7 +73,11 @@ with st.sidebar:
     st.caption("MAIS v1.0.0")
 
 try:
-    engine = load_engine(str(ARTIFACT_DIR))
+    resolved_artifact_dir = ensure_artifacts(
+        ARTIFACT_DIR,
+        RELEASE_URL,
+    )
+    engine = load_engine(str(resolved_artifact_dir))
 except Exception as exc:
     st.error(f"Could not load model artifacts: {exc}")
     st.stop()
