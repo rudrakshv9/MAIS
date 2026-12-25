@@ -221,3 +221,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# MAIS data and model artifacts
+artifacts/
+datasets/
+outputs/
+runs/
+*.pt
+*.pth
+*.onnx
+*.engine
+# Local environment and temporary files
+.env.*
+*.tmp
