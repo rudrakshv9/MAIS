@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -79,7 +80,11 @@ with image_tab:
             left, right = st.columns(2)
 
             with left:
-                st.image(image, caption="Original image", use_container_width=True)
+                st.image(
+                    image,
+                    caption="Original image",
+                    use_container_width=True,
+                )
 
             with right:
                 st.image(
@@ -95,6 +100,7 @@ with image_tab:
 
             if result["detections"]:
                 st.subheader("Detection details")
+
                 dataframe = pd.DataFrame([
                     {
                         "Detection": index,
@@ -135,7 +141,12 @@ with video_tab:
     frame_interval = st.select_slider(
         "Process every Nth frame",
         options=[1, 2, 3, 5, 10],
-        value=1,
+        value=3,
+        help=(
+            "Higher values reduce detection frequency. All original "
+            "frames remain in the output, with interpolated annotations "
+            "between detection passes."
+        ),
     )
 
     if video_file is not None:
@@ -146,38 +157,104 @@ with video_tab:
                 temporary_directory = Path(temporary_directory)
 
                 input_path = temporary_directory / video_file.name
-                output_path = temporary_directory / "mais_annotated.mp4"
+                raw_output_path = (
+                    temporary_directory / "mais_annotated_raw.mp4"
+                )
+                output_path = (
+                    temporary_directory / "mais_annotated_h264.mp4"
+                )
                 csv_path = temporary_directory / "mais_detections.csv"
 
                 input_path.write_bytes(video_file.getvalue())
 
                 try:
-                    with st.spinner("Processing video..."):
-                        summary = process_video(
-                            engine=engine,
-                            video_path=input_path,
-                            output_path=output_path,
-                            csv_path=csv_path,
-                            frame_interval=frame_interval,
+                    progress = st.progress(0)
+                    status = st.empty()
+
+                    def update_progress(processed, total):
+                        if total:
+                            fraction = min(processed / total, 1.0)
+                            progress.progress(fraction)
+                            status.write(
+                                f"Analyzing frame "
+                                f"{processed:,} of approximately "
+                                f"{total:,} sampled frames..."
+                            )
+
+                    summary = process_video(
+                        engine=engine,
+                        video_path=input_path,
+                        output_path=raw_output_path,
+                        csv_path=csv_path,
+                        frame_interval=frame_interval,
+                        progress_callback=update_progress,
+                    )
+
+                    progress.progress(1.0)
+                    status.write(
+                        "Inference complete. Encoding browser-compatible video..."
+                    )
+
+                    conversion = subprocess.run(
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-i", str(raw_output_path),
+                            "-i", str(input_path),
+                            "-map", "0:v:0",
+                            "-map", "1:a?",
+                            "-c:v", "libx264",
+                            "-preset", "veryfast",
+                            "-crf", "23",
+                            "-pix_fmt", "yuv420p",
+                            "-c:a", "aac",
+                            "-b:a", "128k",
+                            "-movflags", "+faststart",
+                            "-t", str(summary["total_frames"] / summary["fps"]),
+                            str(output_path),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+
+                    if conversion.returncode != 0:
+                        raise RuntimeError(
+                            "FFmpeg conversion failed: "
+                            + conversion.stderr[-2000:]
                         )
 
-                    m1, m2, m3 = st.columns(3)
-                    m1.metric("Frames processed", summary["processed_frames"])
-                    m2.metric("Aircraft detected", summary["total_detections"])
-                    m3.metric("Identified", summary["identified"])
+                    video_bytes = output_path.read_bytes()
+                    csv_bytes = csv_path.read_bytes()
 
-                    st.video(str(output_path))
+                    st.success("Video processing completed.")
+
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric(
+                        "Frames processed",
+                        summary["processed_frames"],
+                    )
+                    m2.metric(
+                        "Aircraft detected",
+                        summary["total_detections"],
+                    )
+                    m3.metric(
+                        "Identified",
+                        summary["identified"],
+                    )
+
+                    st.subheader("Annotated video")
+                    st.video(video_bytes, format="video/mp4")
 
                     st.download_button(
                         "Download annotated video",
-                        output_path.read_bytes(),
+                        video_bytes,
                         file_name="mais_annotated.mp4",
                         mime="video/mp4",
                     )
 
                     st.download_button(
                         "Download detection CSV",
-                        csv_path.read_bytes(),
+                        csv_bytes,
                         file_name="mais_video_detections.csv",
                         mime="text/csv",
                     )
